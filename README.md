@@ -278,10 +278,8 @@ pipelinepulse/
 * **Education:** B.E. Computer Science and Engineering, MVJ College of Engineering, Bengaluru (2023–2027)
 * **Domain Focus:** DataOps, Cloud Engineering, Data Analytics
 * **Core Stack:** Python 3.11, PostgreSQL 16, Grafana, Docker, Linux Cron, AWS EC2
-'@ | Set-Content -Path README.md -Encoding utf8
-git add README.md
-git commit -m "update README with project overview and setup"
-git push origin main
+
+
 
 ```
 
