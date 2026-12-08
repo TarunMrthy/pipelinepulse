@@ -9,11 +9,18 @@ from pipeline.db import (
     DatabaseError,
     db_session,
     get_connection,
+    get_last_success_run_at,
+    get_latest_schema_fingerprint,
+    get_recent_run_statuses,
+    has_recent_unsuppressed_alert,
     init_schema,
+    insert_alert_log,
     insert_pipeline_run,
     insert_quality_logs,
+    insert_schema_fingerprint,
     insert_weather_readings,
     ping_db,
+    query_anomaly_rows,
     update_pipeline_run_rows,
 )
 
@@ -179,3 +186,28 @@ def test_insert_quality_logs_inserts_each_check_result():
     assert insert_quality_logs(mock_conn, "run-123", [], checked_at) == 0
     assert insert_quality_logs(mock_conn, "run-123", results, checked_at) == 2
     assert mock_cursor.execute.call_count == 2
+
+
+def test_schema_fingerprint_and_history_queries():
+    """Stage 4 history/alert helpers issue the expected SQL queries."""
+    mock_conn = MagicMock()
+    mock_cursor = MagicMock()
+    mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
+    now = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+
+    insert_schema_fingerprint(mock_conn, "run-1", "dt,main")
+    mock_cursor.fetchone.return_value = ("dt,main",)
+    assert get_latest_schema_fingerprint(mock_conn, "run-2") == "dt,main"
+
+    mock_cursor.fetchone.return_value = (now,)
+    assert get_last_success_run_at(mock_conn) == now
+
+    mock_cursor.fetchall.return_value = [("FAILED",), ("FAILED",)]
+    assert get_recent_run_statuses(mock_conn, 2) == ["FAILED", "FAILED"]
+
+    mock_cursor.fetchone.return_value = (1,)
+    assert has_recent_unsuppressed_alert(mock_conn, "RANGE_FAIL", now) is True
+
+    insert_alert_log(mock_conn, "run-1", "RANGE_FAIL", "slack", now, suppressed=False)
+    mock_cursor.fetchall.return_value = []
+    assert query_anomaly_rows(mock_conn, "run-1", 24, 8.0, 6.0, 30.0, 25.0) == []

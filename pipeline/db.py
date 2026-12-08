@@ -151,3 +151,169 @@ def insert_quality_logs(
                 (run_id, item.check_name, item.result, item.detail, checked_at),
             )
     return len(check_results)
+
+
+def get_latest_schema_fingerprint(conn, exclude_run_id: str) -> Optional[str]:
+    """Return the fingerprint from the most recent prior SUCCESS run, or None."""
+    query = """
+        SELECT sf.fingerprint
+        FROM schema_fingerprints sf
+        JOIN pipeline_runs pr ON pr.run_id = sf.run_id
+        WHERE pr.status = 'SUCCESS'
+          AND sf.run_id <> %s
+        ORDER BY pr.run_at DESC
+        LIMIT 1;
+    """
+    with conn.cursor() as cur:
+        cur.execute(query, (exclude_run_id,))
+        row = cur.fetchone()
+    return row[0] if row else None
+
+
+def insert_schema_fingerprint(conn, run_id: str, fingerprint: str) -> None:
+    """Persist the sorted API key fingerprint for a pipeline run."""
+    query = """
+        INSERT INTO schema_fingerprints (run_id, fingerprint)
+        VALUES (%s, %s);
+    """
+    with conn.cursor() as cur:
+        cur.execute(query, (run_id, fingerprint))
+
+
+def get_last_success_run_at(conn) -> Optional[datetime]:
+    """Return the timestamp of the most recent SUCCESS run, or None if never succeeded."""
+    query = """
+        SELECT MAX(run_at)
+        FROM pipeline_runs
+        WHERE status = 'SUCCESS';
+    """
+    with conn.cursor() as cur:
+        cur.execute(query)
+        row = cur.fetchone()
+    return row[0] if row and row[0] is not None else None
+
+
+def get_recent_run_statuses(conn, limit: int) -> list[str]:
+    """Return the statuses of the most recent N pipeline runs (newest first)."""
+    query = """
+        SELECT status
+        FROM pipeline_runs
+        ORDER BY run_at DESC
+        LIMIT %s;
+    """
+    with conn.cursor() as cur:
+        cur.execute(query, (limit,))
+        rows = cur.fetchall()
+    return [row[0] for row in rows]
+
+
+def query_anomaly_rows(
+    conn,
+    run_id: str,
+    lookback_readings: int,
+    temp_deviation_c: float,
+    temp_jump_c: float,
+    humidity_deviation_pct: float,
+    humidity_jump_pct: float,
+) -> list[tuple]:
+    """Run SQL window-function query (AVG OVER and LAG) to detect anomalous readings."""
+    query = """
+        WITH ranked AS (
+            SELECT
+                run_id,
+                city,
+                temperature,
+                humidity,
+                observed_at,
+                AVG(temperature) OVER (
+                    PARTITION BY city
+                    ORDER BY observed_at, id
+                    ROWS BETWEEN %s PRECEDING AND 1 PRECEDING
+                ) AS avg_prev_temp,
+                LAG(temperature) OVER (
+                    PARTITION BY city
+                    ORDER BY observed_at, id
+                ) AS prev_temp,
+                AVG(humidity) OVER (
+                    PARTITION BY city
+                    ORDER BY observed_at, id
+                    ROWS BETWEEN %s PRECEDING AND 1 PRECEDING
+                ) AS avg_prev_humidity,
+                LAG(humidity) OVER (
+                    PARTITION BY city
+                    ORDER BY observed_at, id
+                ) AS prev_humidity
+            FROM weather_readings
+            WHERE city IS NOT NULL
+              AND temperature IS NOT NULL
+              AND humidity IS NOT NULL
+        )
+        SELECT
+            city,
+            temperature,
+            avg_prev_temp,
+            prev_temp,
+            humidity,
+            avg_prev_humidity,
+            prev_humidity
+        FROM ranked
+        WHERE run_id = %s
+          AND (
+              (avg_prev_temp IS NOT NULL AND ABS(temperature - avg_prev_temp) > %s)
+              OR (prev_temp IS NOT NULL AND ABS(temperature - prev_temp) > %s)
+              OR (avg_prev_humidity IS NOT NULL AND ABS(humidity - avg_prev_humidity) > %s)
+              OR (prev_humidity IS NOT NULL AND ABS(humidity - prev_humidity) > %s)
+          );
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            query,
+            (
+                lookback_readings,
+                lookback_readings,
+                run_id,
+                temp_deviation_c,
+                temp_jump_c,
+                humidity_deviation_pct,
+                humidity_jump_pct,
+            ),
+        )
+        return cur.fetchall()
+
+
+def has_recent_unsuppressed_alert(
+    conn,
+    alert_type: str,
+    cutoff_utc: datetime,
+) -> bool:
+    """Return True if an unsuppressed alert of the same type was sent since cutoff_utc."""
+    query = """
+        SELECT 1
+        FROM alert_log
+        WHERE alert_type = %s
+          AND suppressed = FALSE
+          AND sent_at >= %s
+        LIMIT 1;
+    """
+    with conn.cursor() as cur:
+        cur.execute(query, (alert_type, cutoff_utc))
+        return cur.fetchone() is not None
+
+
+def insert_alert_log(
+    conn,
+    run_id: str,
+    alert_type: str,
+    channel: str,
+    sent_at: datetime,
+    suppressed: bool = False,
+) -> None:
+    """Insert an alert record (sent or suppressed) into alert_log."""
+    query = """
+        INSERT INTO alert_log (
+            run_id, alert_type, channel, sent_at, suppressed
+        )
+        VALUES (%s, %s, %s, %s, %s);
+    """
+    with conn.cursor() as cur:
+        cur.execute(query, (run_id, alert_type, channel, sent_at, suppressed))

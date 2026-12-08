@@ -1,8 +1,8 @@
-"""Row-level data quality checks (Checks 1 to 5) for Pipeline Pulse.
+"""Data quality and pipeline health checks (Checks 1 to 9) for Pipeline Pulse.
 
-Each check is a small, pure function that inspects in-memory weather records
-and returns a CheckResult describing PASS/FAIL, a human-readable detail message,
-and any offending city/field/value entries.
+Checks 1-5 run in memory on fetched weather records.
+Checks 6-9 run against PostgreSQL history (anomaly, schema drift, pipeline
+freshness, and consecutive failures).
 """
 
 from dataclasses import dataclass, field
@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import math
 from typing import Any, Optional
 
+from pipeline import db
 from pipeline.config import AppConfig
 
 REQUIRED_FIELDS = ("city", "temperature", "humidity", "observed_at")
@@ -310,3 +311,215 @@ def run_row_checks(
 
     valid_rows = [row for idx, row in enumerate(rows) if idx not in failed_type_indices]
     return [schema_res, type_res, null_res, range_res, freshness_res], valid_rows
+
+
+def _collect_key_paths(obj: Any, prefix: str = "") -> set[str]:
+    """Recursively collect JSON key paths (e.g., 'main.temp') for schema fingerprinting."""
+    paths: set[str] = set()
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            full_key = f"{prefix}.{key}" if prefix else str(key)
+            paths.add(full_key)
+            paths.update(_collect_key_paths(value, full_key))
+    elif isinstance(obj, list):
+        for item in obj:
+            if isinstance(item, dict):
+                paths.update(_collect_key_paths(item, f"{prefix}[]"))
+    return paths
+
+
+def compute_schema_fingerprint(raw_payloads: dict[str, dict[str, Any]]) -> str:
+    """Return a deterministic comma-separated sorted key fingerprint for API responses."""
+    all_keys: set[str] = set()
+    for payload in raw_payloads.values():
+        all_keys.update(_collect_key_paths(payload))
+    return ",".join(sorted(all_keys))
+
+
+def check_anomaly(conn, run_id: str, config: AppConfig) -> CheckResult:
+    """Check 6: flag readings deviating from 24-reading city AVG or previous LAG."""
+    anom = config.checks.anomaly
+    flagged = db.query_anomaly_rows(
+        conn=conn,
+        run_id=run_id,
+        lookback_readings=anom.lookback_readings,
+        temp_deviation_c=anom.temp_deviation_c,
+        temp_jump_c=anom.temp_jump_c,
+        humidity_deviation_pct=anom.humidity_deviation_pct,
+        humidity_jump_pct=anom.humidity_jump_pct,
+    )
+
+    if not flagged:
+        return CheckResult(
+            check_name="anomaly",
+            alert_type="ANOMALY",
+            result="PASS",
+            detail="No temperature or humidity anomalies detected.",
+        )
+
+    offenders: list[OffendingItem] = []
+    descriptions: list[str] = []
+    for city, temp, avg_temp, prev_temp, hum, avg_hum, prev_hum in flagged:
+        reasons: list[str] = []
+        if avg_temp is not None and abs(float(temp) - float(avg_temp)) > anom.temp_deviation_c:
+            reasons.append(f"temp={temp} vs avg={float(avg_temp):.1f}")
+            offenders.append(OffendingItem(city=city, field="temperature", value=float(temp)))
+        if prev_temp is not None and abs(float(temp) - float(prev_temp)) > anom.temp_jump_c:
+            reasons.append(f"temp={temp} vs prev={prev_temp}")
+            offenders.append(OffendingItem(city=city, field="temperature", value=float(temp)))
+        if avg_hum is not None and abs(float(hum) - float(avg_hum)) > anom.humidity_deviation_pct:
+            reasons.append(f"humidity={hum} vs avg={float(avg_hum):.1f}")
+            offenders.append(OffendingItem(city=city, field="humidity", value=int(hum)))
+        if prev_hum is not None and abs(float(hum) - float(prev_hum)) > anom.humidity_jump_pct:
+            reasons.append(f"humidity={hum} vs prev={prev_hum}")
+            offenders.append(OffendingItem(city=city, field="humidity", value=int(hum)))
+
+        detail_str = "; ".join(reasons) if reasons else f"temp={temp}, humidity={hum}"
+        descriptions.append(f"{city} ({detail_str})")
+
+    return CheckResult(
+        check_name="anomaly",
+        alert_type="ANOMALY",
+        result="FAIL",
+        detail=f"Anomalous reading(s) detected: {', '.join(descriptions)}",
+        offenders=offenders,
+    )
+
+
+def check_schema_drift(
+    conn,
+    run_id: str,
+    raw_payloads: dict[str, dict[str, Any]],
+) -> CheckResult:
+    """Check 7: compare sorted API response keys against the previous successful run."""
+    if not raw_payloads:
+        return CheckResult(
+            check_name="schema_drift",
+            alert_type="SCHEMA_DRIFT",
+            result="PASS",
+            detail="Skipped schema drift check: no API payloads received.",
+        )
+
+    current_fp = compute_schema_fingerprint(raw_payloads)
+    previous_fp = db.get_latest_schema_fingerprint(conn, exclude_run_id=run_id)
+    db.insert_schema_fingerprint(conn, run_id, current_fp)
+
+    if previous_fp is None:
+        return CheckResult(
+            check_name="schema_drift",
+            alert_type="SCHEMA_DRIFT",
+            result="PASS",
+            detail="Baseline schema fingerprint recorded.",
+        )
+
+    if current_fp != previous_fp:
+        prev_keys = set(previous_fp.split(",")) if previous_fp else set()
+        curr_keys = set(current_fp.split(",")) if current_fp else set()
+        added = sorted(curr_keys - prev_keys)
+        removed = sorted(prev_keys - curr_keys)
+        return CheckResult(
+            check_name="schema_drift",
+            alert_type="SCHEMA_DRIFT",
+            result="FAIL",
+            detail=f"API schema drifted: added={added}, removed={removed}",
+            offenders=[
+                OffendingItem(city="API", field="schema_keys", value=f"+{added}/-{removed}")
+            ],
+        )
+
+    return CheckResult(
+        check_name="schema_drift",
+        alert_type="SCHEMA_DRIFT",
+        result="PASS",
+        detail="API response schema matches previous successful run.",
+    )
+
+
+def check_pipeline_freshness(
+    conn,
+    config: AppConfig,
+    now: Optional[datetime] = None,
+) -> CheckResult:
+    """Check 8: verify the last SUCCESS run is within pipeline_freshness_hours."""
+    reference_now = now or datetime.now(timezone.utc)
+    max_age = timedelta(hours=config.checks.pipeline_freshness_hours)
+    last_success = db.get_last_success_run_at(conn)
+
+    if last_success is None:
+        return CheckResult(
+            check_name="pipeline_freshness",
+            alert_type="PIPELINE_STALE",
+            result="FAIL",
+            detail="No successful pipeline run has ever been recorded.",
+            offenders=[OffendingItem(city="PIPELINE", field="last_success", value="NEVER")],
+        )
+
+    if last_success.tzinfo is None:
+        last_success = last_success.replace(tzinfo=timezone.utc)
+    else:
+        last_success = last_success.astimezone(timezone.utc)
+
+    age = reference_now - last_success
+    if age > max_age:
+        hours_old = round(age.total_seconds() / 3600, 2)
+        return CheckResult(
+            check_name="pipeline_freshness",
+            alert_type="PIPELINE_STALE",
+            result="FAIL",
+            detail=(
+                f"Last SUCCESS run was {hours_old}h ago "
+                f"(threshold: {config.checks.pipeline_freshness_hours}h)."
+            ),
+            offenders=[
+                OffendingItem(city="PIPELINE", field="last_success", value=f"{hours_old}h ago")
+            ],
+        )
+
+    return CheckResult(
+        check_name="pipeline_freshness",
+        alert_type="PIPELINE_STALE",
+        result="PASS",
+        detail=(
+            f"Last SUCCESS run is within {config.checks.pipeline_freshness_hours}h."
+        ),
+    )
+
+
+def check_consecutive_failures(conn, config: AppConfig) -> CheckResult:
+    """Check 9: alert when the N most recent runs all ended with status FAILED."""
+    threshold = config.checks.consecutive_failures_threshold
+    statuses = db.get_recent_run_statuses(conn, threshold)
+
+    if len(statuses) == threshold and all(status == "FAILED" for status in statuses):
+        return CheckResult(
+            check_name="consecutive_failures",
+            alert_type="CONSECUTIVE_FAILURES",
+            result="FAIL",
+            detail=f"The last {threshold} pipeline runs all ended with status FAILED.",
+            offenders=[
+                OffendingItem(city="PIPELINE", field="recent_runs", value=f"{threshold}x FAILED")
+            ],
+        )
+
+    return CheckResult(
+        check_name="consecutive_failures",
+        alert_type="CONSECUTIVE_FAILURES",
+        result="PASS",
+        detail=f"Fewer than {threshold} consecutive FAILED runs.",
+    )
+
+
+def run_history_checks(
+    conn,
+    run_id: str,
+    raw_payloads: dict[str, dict[str, Any]],
+    config: AppConfig,
+    now: Optional[datetime] = None,
+) -> list[CheckResult]:
+    """Execute SQL/history Checks 6 to 9 and return their CheckResults."""
+    return [
+        check_anomaly(conn, run_id, config),
+        check_schema_drift(conn, run_id, raw_payloads),
+        check_pipeline_freshness(conn, config, now=now),
+        check_consecutive_failures(conn, config),
+    ]
