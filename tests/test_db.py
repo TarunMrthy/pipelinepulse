@@ -11,6 +11,7 @@ from pipeline.db import (
     get_connection,
     init_schema,
     insert_pipeline_run,
+    insert_quality_logs,
     insert_weather_readings,
     ping_db,
     update_pipeline_run_rows,
@@ -159,3 +160,22 @@ def test_insert_weather_readings_inserts_rows_and_handles_empty():
     )
     assert count == 1
     assert mock_cursor.execute.call_count == 1
+
+
+def test_insert_quality_logs_inserts_each_check_result():
+    """insert_quality_logs writes one row per CheckResult."""
+    from pipeline.checks import CheckResult
+
+    mock_conn = MagicMock()
+    mock_cursor = MagicMock()
+    mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
+    checked_at = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+
+    results = [
+        CheckResult(check_name="schema", alert_type="SCHEMA_FAIL", result="PASS", detail="ok"),
+        CheckResult(check_name="type", alert_type="TYPE_FAIL", result="FAIL", detail="bad"),
+    ]
+
+    assert insert_quality_logs(mock_conn, "run-123", [], checked_at) == 0
+    assert insert_quality_logs(mock_conn, "run-123", results, checked_at) == 2
+    assert mock_cursor.execute.call_count == 2

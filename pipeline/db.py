@@ -126,3 +126,28 @@ def insert_weather_readings(conn, run_id: str, rows: list[dict[str, Any]]) -> in
                 ),
             )
     return len(rows)
+
+
+def insert_quality_logs(
+    conn,
+    run_id: str,
+    check_results: list[Any],
+    checked_at: datetime,
+) -> int:
+    """Persist a list of CheckResult records into quality_log."""
+    if not check_results:
+        return 0
+
+    query = """
+        INSERT INTO quality_log (
+            run_id, check_name, result, detail, checked_at
+        )
+        VALUES (%s, %s, %s, %s, %s);
+    """
+    with conn.cursor() as cur:
+        for item in check_results:
+            cur.execute(
+                query,
+                (run_id, item.check_name, item.result, item.detail, checked_at),
+            )
+    return len(check_results)
