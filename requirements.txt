@@ -1,0 +1,6 @@
+requests==2.32.3
+psycopg2-binary==2.9.10
+python-dotenv==1.0.1
+PyYAML==6.0.2
+pytest==8.3.4
+flake8==7.1.1

@@ -1,0 +1,53 @@
+# Pipeline Pulse Configuration
+# Non-secret settings live here. Secrets (API keys, DB passwords, webhook URLs) belong in .env.
+
+cities:
+  - Bengaluru
+  - Mumbai
+  - Delhi
+  - Chennai
+  - Kolkata
+
+country_code: "IN"
+
+api:
+  base_url: "https://api.openweathermap.org/data/2.5/weather"
+  units: "metric"
+  timeout_seconds: 10
+
+pipeline:
+  # Default: 4 of 5 cities succeeding counts as SUCCESS.
+  # Lower to 1 if you want any single city succeeding to mark the run SUCCESS.
+  min_cities_for_success: 4
+
+checks:
+  # Physical bounds for Indian weather readings (Celsius and %)
+  temperature_min: -10.0
+  temperature_max: 55.0
+  humidity_min: 0
+  humidity_max: 100
+
+  # Freshness windows (hours)
+  data_freshness_hours: 2
+  pipeline_freshness_hours: 2
+
+  # Alert if this many consecutive runs end with status = FAILED
+  consecutive_failures_threshold: 3
+
+  # Anomaly detection thresholds using SQL window functions (AVG OVER & LAG)
+  # - temp_deviation_c: 8.0 C from 24-reading city mean (allows normal diurnal swing ~10 C,
+  #   flags sudden sensor drift or unrealistic spikes)
+  # - temp_jump_c: 6.0 C jump from the previous hourly reading
+  # - humidity_deviation_pct: 30.0 percentage points from 24-reading mean
+  # - humidity_jump_pct: 25.0 percentage points from previous hourly reading
+  anomaly:
+    lookback_readings: 24
+    temp_deviation_c: 8.0
+    temp_jump_c: 6.0
+    humidity_deviation_pct: 30.0
+    humidity_jump_pct: 25.0
+
+alerting:
+  # Minimum minutes between non-suppressed alerts of the same alert_type.
+  # Can also be overridden by the ALERT_THROTTLE_MINUTES environment variable.
+  throttle_minutes: 180
