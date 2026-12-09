@@ -46,6 +46,24 @@ services:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
 
+  # One-shot pipeline container triggered hourly by host cron via scripts/run_pipeline.sh.
+  # Uses profile "pipeline" so `docker compose up -d` starts only Postgres and Grafana.
+  pipeline:
+    build: .
+    container_name: pipeline-pulse-runner
+    profiles: ["pipeline"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # Use CONTAINER_DATABASE_URL (or default Docker service name `postgres`) so
+      # a host-facing DATABASE_URL=...@localhost:5432 in .env doesn't break inside Docker.
+      DATABASE_URL: ${CONTAINER_DATABASE_URL:-postgresql://${POSTGRES_USER:-pipeline}:${POSTGRES_PASSWORD:-change_me_local_only}@postgres:5432/${POSTGRES_DB:-pipeline_pulse}}
+      OPENWEATHER_API_KEY: ${OPENWEATHER_API_KEY:-}
+      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}
+      HEARTBEAT_URL: ${HEARTBEAT_URL:-}
+      ALERT_THROTTLE_MINUTES: ${ALERT_THROTTLE_MINUTES:-180}
+
 volumes:
   postgres_data:
   grafana_data:
