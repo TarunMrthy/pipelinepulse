@@ -1,0 +1,274 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "editable": false,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 0,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "datasource": {
+        "type": "postgres",
+        "uid": "pipeline-pulse-postgres"
+      },
+      "description": "Elapsed minutes since the last pipeline_runs row with status = SUCCESS. Turns red above 120 minutes.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 90
+              },
+              {
+                "color": "red",
+                "value": 120
+              }
+            ]
+          },
+          "unit": "m"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "pipeline-pulse-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\n    COALESCE(\n        ROUND(EXTRACT(EPOCH FROM (NOW() - MAX(run_at))) / 60.0, 1),\n        9999\n    ) AS \"Minutes Since Last Success\"\nFROM pipeline_runs\nWHERE status = 'SUCCESS';",
+          "refId": "A"
+        }
+      ],
+      "title": "Minutes Since Last Successful Run",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "postgres",
+        "uid": "pipeline-pulse-postgres"
+      },
+      "description": "Most recent non-suppressed alert recorded in alert_log.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No alerts sent"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 16,
+        "x": 8,
+        "y": 0
+      },
+      "id": 2,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "pipeline-pulse-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\n    alert_type AS \"Alert Type\",\n    channel AS \"Channel\",\n    sent_at AS \"Sent At (UTC)\",\n    ROUND(EXTRACT(EPOCH FROM (NOW() - sent_at)) / 60.0, 1) AS \"Minutes Ago\",\n    run_id::text AS \"Run ID\"\nFROM alert_log\nWHERE suppressed = FALSE\nORDER BY sent_at DESC\nLIMIT 1;",
+          "refId": "A"
+        }
+      ],
+      "title": "Last Alert Sent",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "postgres",
+        "uid": "pipeline-pulse-postgres"
+      },
+      "description": "Percentage of PASS results per quality check over the last 7 days.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "max": 100,
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              },
+              {
+                "color": "green",
+                "value": 95
+              }
+            ]
+          },
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 6
+      },
+      "id": 3,
+      "options": {
+        "barRadius": 0.1,
+        "barWidth": 0.6,
+        "orientation": "vertical",
+        "showValue": "always",
+        "xField": "Check",
+        "xTickLabelRotation": 0
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "pipeline-pulse-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\n    check_name AS \"Check\",\n    ROUND(\n        100.0 * COUNT(*) FILTER (WHERE result = 'PASS') / NULLIF(COUNT(*), 0),\n        1\n    ) AS \"Pass Rate (%)\"\nFROM quality_log\nWHERE checked_at >= NOW() - INTERVAL '7 days'\nGROUP BY check_name\nORDER BY \"Pass Rate (%)\" ASC, check_name ASC;",
+          "refId": "A"
+        }
+      ],
+      "title": "7-Day Check Pass Rate",
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "postgres",
+        "uid": "pipeline-pulse-postgres"
+      },
+      "description": "Latest 50 pipeline runs from pipeline_runs.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Status"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "FAILED": {
+                        "color": "red",
+                        "index": 1
+                      },
+                      "SUCCESS": {
+                        "color": "green",
+                        "index": 0
+                      }
+                    },
+                    "type": "value"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 15
+      },
+      "id": 4,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "pipeline-pulse-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\n    run_at AS \"Run Time (UTC)\",\n    status AS \"Status\",\n    rows_ingested AS \"Rows Ingested\",\n    duration_ms AS \"Duration (ms)\",\n    COALESCE(error_message, '-') AS \"Error\",\n    run_id::text AS \"Run ID\"\nFROM pipeline_runs\nORDER BY run_at DESC\nLIMIT 50;",
+          "refId": "A"
+        }
+      ],
+      "title": "Run History",
+      "type": "table"
+    }
+  ],
+  "refresh": "5m",
+  "schemaVersion": 39,
+  "tags": [
+    "pipeline-pulse",
+    "dataops",
+    "weather"
+  ],
+  "templating": {
+    "list": []
+  },
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "timezone": "utc",
+  "title": "Pipeline Pulse — Weather DataOps Health",
+  "uid": "pipeline-pulse",
+  "version": 1
+}
