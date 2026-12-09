@@ -166,6 +166,19 @@ def evaluate_dry_run_anomaly(
             offenders.append(OffendingItem(city=city, field="temperature", value=temp))
             details.append(f"{city} (temp={temp} vs baseline={base_temp})")
 
+        hum = rec.get("humidity")
+        base_hum = base.get("humidity")
+        if (
+            isinstance(hum, (int, float))
+            and not isinstance(hum, bool)
+            and isinstance(base_hum, (int, float))
+            and not isinstance(base_hum, bool)
+            and config.checks.humidity_min <= float(hum) <= config.checks.humidity_max
+            and abs(float(hum) - float(base_hum)) > anom.humidity_jump_pct
+        ):
+            offenders.append(OffendingItem(city=city, field="humidity", value=hum))
+            details.append(f"{city} (humidity={hum} vs baseline={base_hum})")
+
     if offenders:
         return CheckResult(
             check_name="anomaly",

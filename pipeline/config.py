@@ -5,12 +5,16 @@ from environment variables (optionally loaded from a .env file).
 """
 
 from dataclasses import dataclass
+import math
 import os
 from pathlib import Path
 from typing import Any, Optional
 
 from dotenv import load_dotenv
 import yaml
+
+ALLOWED_TOP_LEVEL_KEYS = {"cities", "country_code", "api", "pipeline", "checks", "alerting"}
+ALLOWED_API_UNITS = {"metric", "imperial", "standard"}
 
 
 class ConfigError(ValueError):
@@ -83,8 +87,10 @@ def _require_dict(parent: dict[str, Any], key: str) -> dict[str, Any]:
 
 
 def _is_real_number(value: Any) -> bool:
-    """Return True for int/float while rejecting booleans (bool is an int subclass in Python)."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    """Return True for finite int/float while rejecting booleans, NaN, and Inf."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return math.isfinite(float(value))
 
 
 def _resolve_database_url() -> str:
@@ -147,15 +153,24 @@ def load_config(
     if not isinstance(raw, dict):
         raise ConfigError(f"Configuration file {path} must define a YAML mapping")
 
+    unknown_keys = sorted(set(raw.keys()) - ALLOWED_TOP_LEVEL_KEYS)
+    if unknown_keys:
+        raise ConfigError(f"Unknown top-level config key(s): {', '.join(unknown_keys)}")
+
     # Cities and country code
     cities = raw.get("cities")
     if not isinstance(cities, list) or not cities:
         raise ConfigError("'cities' must be a non-empty list of city names")
     cleaned_cities: list[str] = []
+    seen_cities: set[str] = set()
     for city in cities:
         if not isinstance(city, str) or not city.strip():
             raise ConfigError("Every entry in 'cities' must be a non-empty string")
-        cleaned_cities.append(city.strip())
+        normalized = city.strip()
+        if normalized.lower() in seen_cities:
+            raise ConfigError(f"Duplicate city in 'cities': '{normalized}'")
+        seen_cities.add(normalized.lower())
+        cleaned_cities.append(normalized)
 
     country_code = raw.get("country_code", "")
     if not isinstance(country_code, str) or not country_code.strip():
@@ -168,8 +183,10 @@ def load_config(
     if not isinstance(base_url, str) or not base_url.startswith(("http://", "https://")):
         raise ConfigError("api.base_url must be an http:// or https:// URL")
     units = api_raw.get("units", "metric")
-    if not isinstance(units, str) or not units.strip():
-        raise ConfigError("api.units must be a non-empty string")
+    if not isinstance(units, str) or units.strip() not in ALLOWED_API_UNITS:
+        raise ConfigError(
+            f"api.units must be one of: {', '.join(sorted(ALLOWED_API_UNITS))}"
+        )
     timeout_seconds = api_raw.get("timeout_seconds")
     if (
         isinstance(timeout_seconds, bool)
