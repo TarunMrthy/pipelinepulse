@@ -165,3 +165,50 @@ def test_run_pipeline_exits_nonzero_when_db_unreachable(monkeypatch):
 
     assert exit_code == 1
     hb_mock.assert_not_called()
+
+
+def test_run_pipeline_inject_fault_dry_run_skips_database(monkeypatch, caplog):
+    cfg = _make_config()
+    db_session_mock = MagicMock()
+    monkeypatch.setattr("pipeline.db.db_session", db_session_mock)
+    monkeypatch.setattr("pipeline.health.ping_heartbeat", MagicMock())
+
+    with caplog.at_level(logging.INFO):
+        exit_code = pipeline_main.run_pipeline(cfg, inject_fault="out_of_range", write=False)
+
+    assert exit_code == 0
+    db_session_mock.assert_not_called()
+    assert "alerts_fired=RANGE_FAIL" in caplog.text
+
+
+def test_run_pipeline_inject_fault_with_write_persists_to_db(monkeypatch):
+    cfg = _make_config(min_cities=1)
+    mock_conn = MagicMock()
+    now = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
+    ingestion = IngestionResult(
+        records=[{"city": "Bengaluru", "temperature": 26.0, "humidity": 65, "observed_at": now}],
+        errors=[],
+        raw_payloads={"Bengaluru": {"main": {"temp": 26.0, "humidity": 65}, "dt": 1700000000}},
+        duration_ms=20,
+    )
+    monkeypatch.setattr("pipeline.ingest.fetch_all_cities", lambda c: ingestion)
+    monkeypatch.setattr("pipeline.db.db_session", _fake_db_session_factory(mock_conn))
+    insert_run = MagicMock()
+    monkeypatch.setattr("pipeline.db.insert_pipeline_run", insert_run)
+    monkeypatch.setattr("pipeline.db.insert_quality_logs", MagicMock())
+    insert_readings = MagicMock(return_value=0)
+    monkeypatch.setattr("pipeline.db.insert_weather_readings", insert_readings)
+    monkeypatch.setattr("pipeline.db.update_pipeline_run_rows", MagicMock())
+    monkeypatch.setattr(
+        "pipeline.checks.run_history_checks",
+        lambda conn, run_id, raw_payloads, config, now=None: [],
+    )
+    monkeypatch.setattr("pipeline.alerting.process_alerts", MagicMock(return_value=[]))
+    monkeypatch.setattr("pipeline.health.ping_heartbeat", MagicMock(return_value=True))
+
+    # bad_type rejects the only row from weather_readings insert
+    exit_code = pipeline_main.run_pipeline(cfg, inject_fault="bad_type", write=True)
+
+    assert exit_code == 0
+    insert_run.assert_called_once()
+    assert insert_readings.call_args[0][2] == []

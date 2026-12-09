@@ -180,7 +180,7 @@ def process_alerts(
                 print(message)
                 actual_channel = "console"
         else:
-            logger.warning("SLACK_WEBHOOK_URL not set; logging alert to console:\n%s", message)
+            logger.warning("SLACK_WEBHOOK_URL not set; logging alert to console.")
             print(message)
 
         if record_in_db:
