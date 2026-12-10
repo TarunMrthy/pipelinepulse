@@ -41,3 +41,5 @@ def test_github_actions_ci_runs_lint_tests_and_ec2_deploy():
     assert "secrets.EC2_SSH_KEY" in env["EC2_SSH_KEY"]
     assert "git pull" in deploy_step["run"]
     assert "docker compose up -d --build" in deploy_step["run"]
+    assert "exit 0" in deploy_step["run"]
+    assert "exit 1" not in deploy_step["run"]

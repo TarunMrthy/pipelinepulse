@@ -47,8 +47,8 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${EC2_HOST}" || -z "${EC2_USER}" || -z "${EC2_SSH_KEY}" ]]; then
-            echo "EC2_HOST, EC2_USER, or EC2_SSH_KEY secret not set; skipping deploy."
-            exit 1
+            echo "::notice::EC2_HOST, EC2_USER, or EC2_SSH_KEY secret not set; skipping EC2 deploy."
+            exit 0
           fi
           KEY_FILE="$(mktemp)"
           trap 'rm -f "${KEY_FILE}"' EXIT
